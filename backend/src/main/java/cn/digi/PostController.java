@@ -1,66 +1,129 @@
 package cn.digi;
 
 import java.util.List;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.http.HttpStatus;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
+import static org.springframework.http.HttpStatus.*;
 
 @RestController
-@RequestMapping("/api/posts")
+@RequestMapping("/api")
 public class PostController {
     private final JdbcTemplate db;
-
     private final AccountService accounts;
-
-    public PostController(JdbcTemplate db, AccountService accounts) {
-        this.accounts = accounts;
-        this.db = db;
+    private final CommunityService community;
+    public PostController(JdbcTemplate db,AccountService accounts,CommunityService community) {
+        this.db=db;
+        this.accounts=accounts;
+        this.community=community;
     }
 
-    public record Post(long id, String category, String title, String body, String author, Long authorId) {}
-
-    public record Draft(String category, String title, String body) {}
-
-    @PostMapping(consumes = "application/json")
-    @ResponseStatus(HttpStatus.CREATED)
-    public void publish(@RequestBody Draft draft, @AuthenticationPrincipal Jwt jwt) {
-        if (draft.category() == null || !List.of("手机","平板","电脑","耳机").contains(draft.category())
-                || draft.title() == null || draft.title().isBlank() || draft.title().length() > 100
-                || draft.body() == null || draft.body().isBlank() || draft.body().length() > 2000) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+    public record Draft(String category,String title,String body) {}
+    public record Toggle(Boolean enabled) {
+        boolean desired() {
+            if(enabled==null) throw new ResponseStatusException(BAD_REQUEST);
+            return enabled;
         }
-        var user = accounts.current(jwt);
-        db.update("""
+    }
+    public record Reply(String body,Long parentId) {}
+    private long viewer(Jwt jwt) { return jwt==null ? 0 : Long.parseLong(jwt.getSubject()); }
+
+    @PostMapping(value="/posts",consumes="application/json")
+    @ResponseStatus(CREATED)
+    @Transactional
+    public void publish(@RequestBody Draft draft,@AuthenticationPrincipal Jwt jwt) {
+        insert(draft,jwt,null);
+    }
+
+    @PostMapping(value="/posts",consumes="multipart/form-data")
+    @ResponseStatus(CREATED)
+    @Transactional
+    public void upload(@RequestParam String category,@RequestParam String title,@RequestParam String body,
+        @RequestParam MultipartFile image,@AuthenticationPrincipal Jwt jwt) {
+        insert(new Draft(category,title,body),jwt,Photo.read(image));
+    }
+
+    private void insert(Draft draft,Jwt jwt,byte[] image) {
+        if(draft.category()==null || !List.of("手机","平板","电脑","耳机").contains(draft.category())
+            || draft.title()==null || draft.title().isBlank() || draft.title().length()>100
+            || draft.body()==null || draft.body().isBlank() || draft.body().length()>2000)
+            throw new ResponseStatusException(BAD_REQUEST);
+        var user=accounts.current(jwt);
+        var keys=new GeneratedKeyHolder();
+        db.update(connection -> {
+            var stmt=connection.prepareStatement("""
                 INSERT INTO posts(category,title,body,author,author_id,published_at)
                 VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)
-                """, draft.category(), draft.title().strip(), draft.body().strip(), user.nickname(), user.id());
+                """,new String[]{"id"});
+            stmt.setString(1,draft.category());
+            stmt.setString(2,draft.title().strip());
+            stmt.setString(3,draft.body().strip());
+            stmt.setString(4,user.nickname());
+            stmt.setLong(5,user.id());
+            return stmt;
+        },keys);
+        if(image!=null) db.update("INSERT INTO post_images(post_id,jpeg) VALUES(?,?)",keys.getKey().longValue(),image);
     }
 
-    @GetMapping
-    public List<Post> latest(@RequestParam(defaultValue = "") String category) {
-        return list(category, null);
+    @GetMapping(value="/images/{id}",produces="image/jpeg")
+    public byte[] photo(@PathVariable long id) {
+        return db.query("SELECT jpeg FROM post_images WHERE post_id=?",(r,n)->r.getBytes(1),id)
+            .stream().findFirst().orElseThrow(()->new ResponseStatusException(NOT_FOUND));
     }
 
-    @GetMapping("/mine")
-    public List<Post> mine(@RequestParam(defaultValue = "") String category, @AuthenticationPrincipal Jwt jwt) {
-        return list(category, Long.parseLong(jwt.getSubject()));
+    @GetMapping("/posts")
+    public List<CommunityService.Post> latest(@AuthenticationPrincipal Jwt jwt,
+            @RequestParam(defaultValue="") String category,@RequestParam(defaultValue="all") String scope,
+            @RequestParam(defaultValue="0") long author,@RequestParam(defaultValue="0") int offset) {
+        return community.list(viewer(jwt),category,scope,author,0,offset);
     }
 
-    private List<Post> list(String category, Long userId) {
-        if (category.length() > 30) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
-        }
-        // 参数单独传给数据库，排序相同时用主键保证顺序稳定。
-        return db.query("""
-                SELECT id, category, title, body, author, author_id
-                FROM posts
-                WHERE (? = '' OR category = ?) AND (? IS NULL OR author_id = ?)
-                ORDER BY published_at DESC, id DESC LIMIT 20
-                """, (rs, row) -> new Post(rs.getLong("id"), rs.getString("category"),
-                rs.getString("title"), rs.getString("body"), rs.getString("author"), rs.getObject("author_id", Long.class)),
-                category, category, userId, userId);
+    @GetMapping("/posts/mine")
+    public List<CommunityService.Post> mine(@AuthenticationPrincipal Jwt jwt,@RequestParam(defaultValue="") String category) {
+        return community.list(viewer(jwt),category,"mine",0,0,0);
+    }
+
+    @GetMapping("/discussion/{id}")
+    public CommunityService.Post detail(@AuthenticationPrincipal Jwt jwt,@PathVariable long id) {
+        if(id<1) throw new ResponseStatusException(NOT_FOUND);
+        return community.list(viewer(jwt),"","all",0,id,0).stream().findFirst()
+            .orElseThrow(()->new ResponseStatusException(NOT_FOUND));
+    }
+
+    @GetMapping("/members/{id}")
+    public CommunityService.Member profile(@AuthenticationPrincipal Jwt jwt,@PathVariable long id) {
+        return community.member(viewer(jwt),id);
+    }
+
+    @GetMapping("/discussion/{id}/comments")
+    public List<CommunityService.Comment> comments(@PathVariable long id) { return community.comments(id); }
+
+    @PostMapping("/posts/{id}/marks/{kind}")
+    @ResponseStatus(NO_CONTENT)
+    public void mark(@AuthenticationPrincipal Jwt jwt,@PathVariable long id,@PathVariable String kind,@RequestBody Toggle t) {
+        community.mark(viewer(jwt),id,kind,t.desired());
+    }
+
+    @PostMapping("/members/{id}/follow")
+    @ResponseStatus(NO_CONTENT)
+    public void follow(@AuthenticationPrincipal Jwt jwt,@PathVariable long id,@RequestBody Toggle t) {
+        community.follow(viewer(jwt),id,t.desired());
+    }
+
+    @PostMapping("/posts/{id}/comments")
+    @ResponseStatus(NO_CONTENT)
+    public void comment(@AuthenticationPrincipal Jwt jwt,@PathVariable long id,@RequestBody Reply reply) {
+        community.addComment(viewer(jwt),id,reply.body(),reply.parentId());
+    }
+
+    @PostMapping("/posts/{id}/view")
+    @ResponseStatus(NO_CONTENT)
+    public void view(@AuthenticationPrincipal Jwt jwt,@PathVariable long id) {
+        community.view(viewer(jwt),id);
     }
 }
