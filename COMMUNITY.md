@@ -1,18 +1,35 @@
-# 数码社区 v0.2
+# 像素里 · v0.3
 
-本地学习项目。Vue 3 + Spring Boot 3 + Spring JDBC。支持按分类浏览和发布帖子。仅供本机开发，作者为演示身份。
+Vue 3、Spring Boot、Spring Security、MyBatis-Plus、Spring JDBC 和 Flyway 组成的本地教学项目。访客可以阅读与筛选；注册或登录后可发帖、查看自己的帖子并退出。保留升级前帖子的作者文字，旧帖没有账号归属。
 
-## 快速运行
+## 本机开发
 
-需要 JDK 21、Maven 3.9、Node.js 24。分别在两个终端启动。
+使用 JDK 21、Maven 3.9 和 Node 24。在两个终端分别启动。
 
-1. 在 backend 运行 mvn verify 和 mvn spring-boot:run。默认 H2 使用四条虚构帖子，重启重置。
-2. 在 frontend 运行 npm ci 和 npm run dev。访问 Vite 提示的本地地址。开发代理默认转发到 127.0.0.1 的 18761 端口。
+1. backend 目录执行 mvn verify 和 mvn spring-boot:run。默认 H2 在 127.0.0.1 的 18761 端口提供 API。每次启动重新加载四条虚构帖子。
+2. frontend 目录执行 npm ci 和 npm run dev。打开 Vite 输出的本机地址。确保端口没有被其它版本占用。
+3. 点击注册，填写账号、昵称和测试密码，发布一条讨论。刷新后点击“我的帖子”。退出，使用不同账号和相同昵称注册，新账号的列表应为空。
 
-## 可选 MySQL 模式
+## 可选 MySQL
 
-在 127.0.0.1 的 13316 端口准备支持 TLS 的独立 MySQL 8 实例，创建 utf8mb4 库 digi，给 digi 用户该库的建表、索引、修改结构和读写权限。用环境变量 DIGI_DB_PASSWORD 提供口令。设置 SPRING_PROFILES_ACTIVE 为 mysql 后运行后端。Flyway 首次执行建表与样例脚本，后续启动保留数据。后端端口为 18762，源码开发时需同步修改 frontend/vite.config.js 的代理目标并重启 Vite。
+在本机 13316 端口准备支持 TLS 的独立 MySQL 8 实例，创建 utf8mb4 库 digi，给 digi 用户该库的读写、建表、索引、外键和修改表结构权限。通过运行环境设置 DIGI_DB_PASSWORD 和 SPRING_PROFILES_ACTIVE=mysql。MySQL 模式后端端口为 18763，开发时相应修改 frontend/vite.config.js 的代理端口并重启 Vite。
+
+Flyway 在空库执行 V1 到 V3，已有 v0.2 数据库仅追加 V3。该版本会建账号表、增加可空作者外键与索引。升级前备份已有数据。旧版仍有匿名发帖入口，正式使用前必须停用旧服务。
+
+## 接口与边界
+
+|请求|用途|
+|---|---|
+|POST /api/auth/register|提交 username、nickname、password，成功返回用户和登录凭证|
+|POST /api/auth/login|提交 username、password|
+|GET /api/auth/me|获取当前资料|
+|POST /api/auth/logout|结束本次登录|
+|GET /api/posts|公开列表，可用 category 筛选|
+|GET /api/posts/mine|当前用户的帖子，支持相同筛选|
+|POST /api/posts|提交 category、title、body，作者由后端确定|
+
+受保护接口使用 Authorization 的 Bearer 凭证。每个账号只保留最近一次登录，凭证最长两小时，重启应用需要重新登录。凭证保存在当前标签页的 sessionStorage。只使用独立测试密码，不要在日志、截图或版本库中存放凭证。本机演示不提供公网部署配置。
 
 ## 验证
 
-后端使用 H2 运行六项测试。前端执行 npm run build。自动检查不连接个人数据库。
+GitHub Actions 使用 H2 执行后端测试，并检查 Vue 构建。可选的浏览器测试需要 Node 能加载 playwright-core，并在本机安装 Edge。针对独立练习库执行 node reports/accounts-browser.cjs，会创建两个演示账号和一条演示帖。默认目标是本机 18763，可用 DIGI_TEST_URL 指定本机测试页面。
