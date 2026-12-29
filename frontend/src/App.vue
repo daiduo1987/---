@@ -257,7 +257,7 @@ onMounted(async()=>{
 <dialog ref="dialog" :class="{wide:mode==='detail'}" aria-labelledby="dialog-title" @close="password=''" @cancel="busy && $event.preventDefault()">
   <div class="row"><h2 id="dialog-title">{{heading}}</h2><button aria-label="关闭" :disabled="busy" class="link" @click="dialog.close()"><X/></button></div>
   <template v-if="mode==='detail' && detail">
-    <PostCard full :post="detail" :user="user" :busy="busy" @mark="mark" @profile="profile" @follow="follow"/>
+    <PostCard :full="true" :post="detail" :user="user" :busy="busy" @mark="mark" @profile="profile" @follow="follow"/>
     <h3>评论 · {{comments.length}}</h3>
     <div v-for="c in comments" :key="c.id" class="comment" :class="{nested:c.parentId}">
       <div class="row">
